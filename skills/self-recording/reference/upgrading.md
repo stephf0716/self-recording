@@ -1,31 +1,15 @@
 # Upgrading an established vault
 
-A vault built by an earlier version of this skill is not a blank folder. Its
-contract was adapted, its journals hold months of entries, and some of its
-tools may have been edited by hand. Re-running setup over it destroys that.
-Upgrade instead.
+Do not re-run setup on a vault built by an earlier version of this skill. Its contract has been customized, its journals contain history, and its scripts may have local edits.
 
-## The rules
+## Rules
 
-1. **Never re-scaffold.** Do not copy `templates/` over the vault. `AGENTS.md`,
-   pointer files, and `MEMORY-SCHEMA.md` were adapted for this person; the
-   templates are a reference for what to *add*, not a replacement.
-2. **Tools are replaced only when untouched.** `scripts/upgrade.sh` hashes
-   each file in `_tools/` against every release. A copy identical to an older
-   release is safe to replace. A copy that matches nothing was edited
-   locally: diff it and merge by hand, with the owner.
-3. **Contract changes go section by section, with the owner's agreement.**
-   They are revertible, but a contract change alters how every future
-   session behaves, so it is their call. Show the diff, not a summary.
-4. **Journals are not migrated.** Old entries stay as they were written,
-   missing fields and all. Format changes apply to new writes; summaries
-   upgrade lazily, the next time they are regenerated.
-5. **New features are opt-in.** An upgrade offers them; it never enables
-   one. Enabling follows that feature's own setup, including any supervised
-   first run.
-6. **One revertible boundary.** Commit existing drift first, then make the
-   upgrade its own commit(s). `upgrade.sh --apply` does both for `_tools/`;
-   commit contract merges separately so each can be reverted alone.
+1. **Do not re-scaffold.** Never overwrite `AGENTS.md`, pointer files, or `MEMORY-SCHEMA.md` with `templates/`. Use templates as a diff reference only.
+2. **Replace only unmodified scripts.** `scripts/upgrade.sh` hashes each file in `_tools/` against previous releases. Unmodified scripts are replaced automatically; locally edited ones are flagged for manual merge with the owner.
+3. **Merge contract changes section by section with the owner.** Show the actual diff before applying.
+4. **Do not migrate old journals.** Existing entries stay as written; format changes apply to new entries, and `## Current state` blocks update on next regeneration.
+5. **Keep new features opt-in.** Offer new features during an upgrade rather than enabling them automatically.
+6. **Commit cleanly.** Commit existing drift first, then commit the upgrade separately. `upgrade.sh --apply` handles both for `_tools/`; commit contract edits separately so each can be reverted independently.
 
 ## Procedure
 

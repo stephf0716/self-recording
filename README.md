@@ -1,20 +1,12 @@
-# Self-recording
+# self-recording
 
-A skill that turns a folder of Markdown into durable AI memory — notes that
-record themselves while you work, with version-controlled undo.
+An agent skill that sets up a folder of Markdown files as persistent memory across sessions and AI clients, with git-backed undo.
 
-Works with any file-capable agent (Claude Code, Hermes, ChatGPT/Codex, Copilot,
-Cursor, …). Clients are temporary. The memory is plain text plus an `AGENTS.md`
-contract.
-
-The problem it solves: you explain the same context to every new AI chat, and
-anything the AI figures out is lost when the session ends.
+Works with any file-capable client (Claude Code, Hermes, Codex, Copilot, Cursor, etc.). The memory itself is plain Markdown plus an `AGENTS.md` contract, so switching clients does not require migrating notes.
 
 ## Install
 
-The skill is the folder `skills/self-recording/` (it contains `SKILL.md`,
-`scripts/`, `templates/`, `reference/`). Copy **that whole folder**, not just
-`SKILL.md`.
+The skill is the `skills/self-recording/` directory (`SKILL.md`, `scripts/`, `templates/`, `reference/`). Copy the whole directory, not just `SKILL.md`.
 
 ### Hermes Agent
 
@@ -24,11 +16,9 @@ cp -R skills/self-recording \
   "${HERMES_HOME:-$HOME/.hermes}/skills/self-recording"
 ```
 
-Start a **new** session, then ask it to set up a notes folder as durable memory
-— or paste the prompt in `HANDOFF.md`.
+Start a new session and ask it to set up a notes folder as persistent memory, or paste the prompt in `HANDOFF.md`.
 
-Do not `hermes skills install` a URL to `SKILL.md` alone. That drops `scripts/`,
-`templates/`, and `reference/`.
+Do not run `hermes skills install` with a URL to `SKILL.md` alone; that omits `scripts/`, `templates/`, and `reference/`.
 
 ### Claude Code
 
@@ -37,106 +27,62 @@ claude plugin marketplace add stephf0716/self-recording
 claude plugin install self-recording@stephf
 ```
 
-Or `/plugin` inside Claude Code. To skip the plugin system:
+Or use `/plugin` inside Claude Code. Without the plugin system:
 
 ```bash
 mkdir -p ~/.claude/skills
 cp -R skills/self-recording ~/.claude/skills/
 ```
 
-### Any other client
+### Other clients
 
-Copy `skills/self-recording` into that client's skills directory if it has one.
-Or open this repo and say: follow `skills/self-recording/SKILL.md`.
+Copy `skills/self-recording` into the client's skills directory, or open this repo and tell the agent to follow `skills/self-recording/SKILL.md`.
 
-Details: `skills/self-recording/INSTALL.md`.
+See `skills/self-recording/INSTALL.md` for details.
 
-## Use
+## Usage
 
-In the folder you want as memory, load the skill (slash command if the client
-has one) or just say what you want — "I want my notes folder to work as memory
-my AI remembers between sessions."
+Open the folder you want to use as memory, load the skill, and ask to set it up. The skill asks five questions about your setup (existing notes, version history, cloud sync, clients, folder layout) before creating any files.
 
-**It interviews you before building anything.** It does not assume your setup
-matches anyone else's.
+If the folder was already set up with an earlier version of this skill, ask to upgrade instead of re-running setup. `scripts/upgrade.sh` only replaces unmodified scripts and leaves `AGENTS.md` and journals untouched (see `reference/upgrading.md`).
 
-**Already have a vault from an earlier version?** Ask it to upgrade, not to set
-up again: it replaces only untouched tools and leaves your `AGENTS.md` and
-journals alone (`reference/upgrading.md`).
+## How it works
 
-## The idea
+Two rules underpin the setup:
 
-Durable memory lives in Markdown you own. Swap Claude for Copilot for Hermes
-and the memory stays put.
-
-Memory is recorded **as work happens**, with no approval step — which is only
-safe because of a dependency chain the skill treats as non-negotiable:
-
-```
-version history exists
-  → so every AI write is revertible
-    → so no approval gate is needed
-      → so memory accumulates without effort
-```
-
-Remove version history and the whole thing becomes unsafe. The skill sets it up
-before letting an AI write freely, and says so.
-
-The other rule it enforces: **an AI may never mark its own inference as
-`confirmed`.** Anything it inferred is `probable` — permanently distinguishable
-from what you actually said, and greppable:
+1. **Version history before unreviewed writes.** Agents append to journals as you work without asking for approval, which is only safe if every write can be reverted. The skill sets up git history first (detached outside the folder if it is cloud-synced, so sync clients cannot corrupt `.git`).
+2. **Agents cannot write `confidence: confirmed`.** Anything an agent infers is marked `probable`, keeping model-written notes separable from what you stated directly:
 
 ```bash
 grep -rn "confidence: probable" --include=JOURNAL.md .
 ```
 
-Nothing is gated, but nothing is disguised either.
+## Features
 
-## What you get
+- **Per-project journals (`<project>/JOURNAL.md`)**: append-only, newest entry first, stored alongside the project files.
+- **Provenance metadata**: `type`, `status`, `confidence`, `source`, and optional `review_after` fields, searchable with `grep`.
+- **Detached git history**: keeps `.git` outside cloud-synced folders, accessed via a `_tools/vgit` wrapper.
+- **Auto-commit**: Claude Code hooks (`Stop`, `SessionEnd`, `SessionStart`), a macOS `launchd` sweep for sandboxed or non-hook clients, or a Hermes cron job. Rules stay in `AGENTS.md`.
+- **`## Current state` summary**: a pointer block at the top of each journal (the only section rewritten in place), checked for staleness by `scripts/check-current-state.sh`.
+- **Journal rollover**: `scripts/rotate-journal.sh` moves older entries verbatim into `<project>/journal/YYYY-MM.md` once a journal exceeds ~60 KB.
+- **Rejected alternatives**: decision entries record discarded options alongside what was chosen.
+- **Project archiving**: `scripts/archive-project.sh` moves inactive projects to `_archive/<Folder-Name>/` without renaming. Only top-level `JOURNAL.md` files count as active projects.
+- **Nightly consolidation (optional)**: a scheduled job (`templates/DREAM.md`, Hermes cron example) that logs unrecorded decisions and corrections from the day's sessions and regenerates `_agent/GUIDANCE.md`, which agents read at session start. Each line cites its source journal entry, entries are never marked `confirmed`, and each run produces one commit.
 
-- **Project journals** — append-only, newest first, in the project folder you're
-  already working in. No context switch to record something.
-- **Provenance metadata** — `type`, `status`, `confidence`, `source`,
-  `review_after`. Greppable, no database.
-- **Git-backed undo** — a detached git dir when the folder is cloud-synced, so the
-  sync client can never corrupt git's object store.
-- **Auto-commit** — Claude Code hooks if you use Claude; a macOS scheduled sweep
-  for sandboxed clients; Hermes can use that sweep or a cron. Every rule still
-  lives in `AGENTS.md`.
-- **`## Current state` block** — a pointer summary at the top of each journal, the
-  one section that is rewritten rather than appended, with a drift checker.
-- **Journal rollover** — once a journal passes ~60 KB, its oldest entries move
-  verbatim into `journal/YYYY-MM.md`, so it stays previewable and readable whole.
-- **Rejected alternatives recorded** — a decision without its discarded options is
-  unreviewable a year later.
-- **Project archive** — move an inactive project to `_archive/<Folder-Name>/`
-  with the same name; only a top-level `JOURNAL.md` is live.
-- **Nightly consolidation (optional)** — a scheduled "dream" job (Hermes cron as
-  the worked case) that journals what the day's sessions decided but never
-  recorded, looking hardest at corrections and dismissed suggestions. It then
-  rewrites `_agent/GUIDANCE.md`, a short "how to work with you" file that every
-  agent reads at the start of every session, so a correction given to one agent
-  reaches all of them by morning. Every line in it cites the journal entry
-  behind it. It runs silently, never writes `confirmed`, and makes one commit
-  per night.
+## Repository layout
 
-## Contents
-
-| Path | What it is |
+| Path | Description |
 |---|---|
-| `skills/self-recording/SKILL.md` | The workflow: interview → decide → history → contract → automate → verify |
-| `reference/design-decisions.md` | Four real design forks, with honest costs, and what *not* to build yet |
-| `reference/pitfalls.md` | Traps that each cost real debugging |
-| `reference/upgrading.md` | Upgrading an established vault, per version |
-| `reference/nightly-consolidation.md` | The optional nightly job: why, setup, verification |
+| `skills/self-recording/SKILL.md` | Setup workflow (interview, history, contract, automation, verification) |
+| `reference/design-decisions.md` | Four configuration choices and their tradeoffs |
+| `reference/pitfalls.md` | Known failure modes (cloud sync, line endings, hooks, sandboxing, rotation, consolidation) |
+| `reference/upgrading.md` | Per-version upgrade instructions for existing vaults |
+| `reference/nightly-consolidation.md` | Optional nightly consolidation job setup and verification |
 | `templates/` | `AGENTS.md`, client pointers (`CLAUDE.md`, `HERMES.md`), `MEMORY-SCHEMA.md`, `JOURNAL.md`, `_archive/README.md`, `DREAM.md` |
-| `scripts/` | History setup, Claude hook installer, auto-commit, launchd sweep, current-state checker, journal rollover, project scaffolder, archiver, upgrader, dream commit wrapper |
+| `scripts/` | History setup, hook installer, auto-commit, launchd sweep, current-state checker, journal rotation, project scaffolder, archiver, upgrader, dream commit wrapper |
+| `tests/test-skill.sh` | Regression tests for scripts and templates |
 
-`reference/pitfalls.md` is worth reading even if you let the AI drive.
-
-- `tests/test-skill.sh` — behavioral regression suite for scripts and templates
-
-Run it from the repository root before installing or publishing:
+Run the test suite from the repository root:
 
 ```bash
 bash skills/self-recording/tests/test-skill.sh
@@ -144,12 +90,11 @@ bash skills/self-recording/tests/test-skill.sh
 
 ## Requirements
 
-- `git`. On Windows, **Git for Windows** — the scripts need Git Bash.
-- Claude Code only if you want Claude's session hooks. Hermes, ChatGPT, Copilot,
-  and others work off `AGENTS.md`. The scheduled sweep is macOS-only (launchd).
-- Nothing else. No Obsidian required, no database, no embeddings, no MCP server.
+- `git` (on Windows, Git for Windows for Git Bash).
+- Claude Code is only required for the session hooks; other clients work from `AGENTS.md`.
+- The scheduled sweep uses `launchd` (macOS only).
+- No database, Obsidian plugin, embeddings, or MCP server required.
 
-## Status and licensing
+## License
 
-Version 0.6.0. MIT. Built from a working setup rather than designed in the
-abstract — every item in `pitfalls.md` cost real debugging time.
+MIT. Version 0.6.0.

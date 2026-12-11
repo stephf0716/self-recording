@@ -1,34 +1,24 @@
 # Pitfalls
 
-Every item here cost real debugging time in a live build. Check them before
-declaring a setup finished.
+Known failure modes encountered in live vaults. Check these before considering a setup done.
 
 ---
 
-## 1. Cloud sync + `.git` = corruption risk
+## 1. Cloud sync + `.git` corruption risk
 
-A sync client and git both writing `.git/index` and `.git/objects`, on two machines,
-is a real failure mode.
+A sync client and git writing `.git/index` and `.git/objects` across multiple machines can corrupt the repository.
 
-**Fix:** detached git dir outside the synced folder (`core.worktree` points back in).
-Then no git internals ever sync.
+**Fix:** use a detached git dir outside the synced folder (`core.worktree` pointing back at the vault) so git internals never sync.
 
-**Consequence to communicate:** plain `git status` will say "not a repository." Ship
-a wrapper and say so up front, or it reads as broken.
+**Note:** plain `git status` will report "not a repository." Provide `_tools/vgit` and explain it upfront.
 
 ---
 
-## 2. Line-ending churn (the one that looks like corruption)
+## 2. Line-ending churn
 
-Symptom: whole files show as modified with no visible content change. A 130-line file
-reports 130 insertions and 130 deletions.
+Symptom: whole files show as modified with no visible content change (e.g., 130 insertions and 130 deletions on a 130-line file).
 
-Cause: Obsidian writes LF on save. Files that arrived with CRLF (Confluence exports,
-Windows-authored docs, anything from a corporate wiki) get rewritten the first time
-Obsidian touches them.
-
-This surfaces *right after widening a vault root*, because folders that were
-previously invisible to Obsidian suddenly become editable.
+Cause: Obsidian writes LF on save, so CRLF files (Confluence exports, Windows docs, wiki dumps) get rewritten on first edit. This often appears right after widening a vault root to include previously untouched folders.
 
 **Diagnose:**
 
@@ -36,379 +26,223 @@ previously invisible to Obsidian suddenly become editable.
 python3 -c "d=open('FILE','rb').read(); print('CRLF:',d.count(b'\r\n'),'LF:',d.count(b'\n')-d.count(b'\r\n'))"
 ```
 
-**Fix:** normalize once, then enforce.
+**Fix:** normalize once, then enforce in `.gitattributes`:
 
 ```gitattributes
 * -text                 # binaries stay byte-exact
 *.md text eol=lf        # markdown normalizes to LF on the way into git
 ```
 
-After that, a CRLF write produces no diff and no commit. `git status` may briefly
-show `M` from the stat cache — `git diff` is empty, which is the check that matters.
+After this, a CRLF write produces no diff and no commit (`git status` may briefly show `M` from the stat cache, while `git diff` is empty).
 
-**Do not** write a script that restores CRLF. If one exists from an earlier fix,
-delete it; it will silently undo this.
+Do not keep any script that converts files back to CRLF.
 
 ---
 
-## 3. Hooks that fail silently
+## 3. Silent hook failures
 
-The worst bug in this design. A hook wrapped in `2>/dev/null || true` cannot block a
-session — good — but it also can't tell you it died. The same applies to the
-scheduled sweep in 4a: it runs in the background with no one watching.
+Hooks wrapped in `2>/dev/null || true` will not block a session, which also means failures go unnoticed. The same applies to the background sweep in 4a.
 
-Two specific causes:
+Common causes:
 
-- **`python3` doesn't exist on Windows.** Git Bash typically has `python` or `py`.
-  A hook calling `python3` fails silently, so contract injection just stops.
-  **Fix:** POSIX shell only. Build JSON with `printf`, not an interpreter.
-- **No bash on Windows.** Without Git for Windows, Claude Code falls back to
-  PowerShell and a `.sh` hook dies. **Fix:** invoke via `bash "..."` and set
-  `"shell": "bash"` in the hook config.
+- **`python3` missing on Windows.** Git Bash usually provides `python` or `py`. Use POSIX shell only and construct JSON with `printf`.
+- **No bash on Windows.** Without Git for Windows, Claude Code falls back to PowerShell and `.sh` hooks fail. Invoke via `bash "..."` and set `"shell": "bash"` in the hook config.
 
-**Test by piping the payload directly** before wiring anything up:
+**Test by piping input directly:**
 
 ```bash
 echo '{}' | bash scripts/hook-autocommit.sh start | python3 -m json.tool
 ```
 
-**A hook's stdout must be valid JSON and nothing else.** If it calls a script that
-prints a report, discard that output — otherwise the JSON is corrupted and the
-injection is dropped with no error.
+**Stdout must contain only valid JSON.** Redirect any human-readable output from subcommands to `/dev/null` or stderr, or contract injection will be silently dropped.
 
 ---
 
-## 4. `SessionEnd` doesn't fire on window-close — and in practice that's most exits
+## 4. `SessionEnd` does not fire on window close
 
-Its reason codes cover `prompt_input_exit`, `clear`, `logout`, `other`. Closing the
-terminal, crashing, or the machine sleeping is not among them.
+`SessionEnd` fires for `prompt_input_exit`, `clear`, `logout`, and `other`, not when closing a terminal, crashing, or sleeping.
 
-**Measured:** in one live vault, over ten consecutive auto-commits, 2 came from
-`SessionEnd` and 8 were `SessionStart` recovery sweeps. The "safety net" was the
-primary mechanism.
+In a live vault, 2 of 10 consecutive auto-commits came from `SessionEnd` and 8 came from `SessionStart` recovery sweeps.
 
-**Fix:** make the **`Stop` hook** the primary commit — it fires after every
-assistant turn, so uncommitted work never outlives the turn that made it. Keep
-`SessionEnd` and the `SessionStart` sweep (`recovered: ...`) as the net they were
-meant to be. Never ship `SessionEnd` alone — the guarantee sounds true and isn't.
+**Fix:** use the `Stop` hook as the primary commit trigger (fires after every assistant turn), and keep `SessionEnd` plus the `SessionStart` sweep (`recovered: ...`) as fallbacks. Do not deploy `SessionEnd` alone.
 
-Cost: more, smaller commits (`checkpoint: N file(s) changed`). The log is less
-session-shaped. A turn is still a meaningful boundary to `diff` at.
+Tradeoff: more, smaller commits (`checkpoint: N file(s) changed`) instead of one commit per session.
 
 ---
 
-## 4a. A sandboxed client can edit the vault but not commit
+## 4a. Sandboxed clients can edit but not commit
 
-Some AI clients confine writes to the folder you opened. The detached git dir is
-*outside* that folder — by design, to keep it away from cloud sync. So the client
-can write journal entries and cannot commit them. `vgit log` works; `vgit commit`
-fails with `Operation not permitted`. The dependency chain (history → revertible →
-no approval gate) is silently broken for every edit from that client.
+Clients confined to the opened folder (such as Osaurus in trusted-folder mode) cannot write to a detached git dir outside it. `vgit log` works, while `vgit commit` fails with `Operation not permitted`, leaving edits uncommitted.
 
-Concrete case: Osaurus on macOS in trusted-folder mode. Any client with a
-folder-scoped sandbox has the same shape.
+**Fix:** install the scheduled sweep (`scripts/install-autocommit-agent.sh`), which runs `hook-autocommit.sh sweep` every 120 seconds (no-op on a clean tree) and labels commits `sweep:`. Document in `AGENTS.md` that if `vgit log -3` shows no recent `sweep:` or `checkpoint:` while editing from a sandboxed client, the sweep is not running.
 
-**Fix:** a scheduled sweep that commits drift from outside any client —
-`scripts/install-autocommit-agent.sh` installs a launchd job running
-`hook-autocommit.sh sweep` every 120 s (no-op on a clean tree). Commits are
-labelled `sweep:` so the log shows they didn't come from a hook. Put the check in
-`AGENTS.md`: if `vgit log -3` shows no recent `sweep:` or `checkpoint:` while
-editing from such a client, the sweep isn't running.
-
-**Failure mode of the fix:** if the sweep dies (see 4b), nothing tells you. Edits
-accumulate unrevertible until the next Claude Code session sweeps them. Check
-`--status` after any macOS update.
+**Failure mode:** if the sweep stops (see 4b), edits accumulate uncommitted until another commit runs. Check `--status` after macOS updates.
 
 ---
 
-## 4b. launchd can't read a cloud-synced vault without Full Disk Access
+## 4b. `launchd` needs Full Disk Access for cloud-synced vaults
 
-Symptom: the sweep is loaded, `launchctl print` shows exit code 126, and the log
-says `/bin/bash: .../hook-autocommit.sh: Operation not permitted` — before the
-script even runs.
+Symptom: the sweep is loaded, `launchctl print` shows exit code 126, and the log reports `/bin/bash: .../hook-autocommit.sh: Operation not permitted`.
 
-Cause: macOS TCC. Terminal has your consent to read `~/Library/CloudStorage`,
-iCloud Drive, Desktop, and Documents. A launchd job running `/bin/bash` does not.
+Cause: macOS TCC grants Terminal access to `~/Library/CloudStorage`, iCloud Drive, Desktop, and Documents, but not a `launchd` job running `/bin/bash`.
 
-**Fix:** System Settings → Privacy & Security → Full Disk Access → add `/bin/bash`
-(Cmd-Shift-G to type the path). Then `launchctl kickstart -k gui/$(id -u)/<label>`.
+**Fix:** System Settings -> Privacy & Security -> Full Disk Access -> add `/bin/bash` (use Cmd-Shift-G to type the path), then run `launchctl kickstart -k gui/$(id -u)/<label>`.
 
-**Cost to say out loud:** every launchd/cron job that runs bash now has that
-access. A narrower option — copy `/bin/bash` to a private path, grant FDA to the
-copy, point `ProgramArguments[0]` at it — is untested here.
-
-The installer detects this and prints the steps; it does not do it for you, because
-it can't.
+**Tradeoff:** this grants Full Disk Access to every `launchd`/cron job invoking `/bin/bash`. (Copying `/bin/bash` to a private path and granting FDA only to the copy is untested here.) The installer detects this failure and prints these steps.
 
 ---
 
-## 4c. Auto-commit boundaries can include unrelated changes
+## 4c. Auto-commit captures the whole vault
 
-`hook-autocommit.sh` runs `git add -A` for the whole vault. A `checkpoint:` or
-`sweep:` commit can therefore include hand edits, cloud-sync arrivals, or another
-client's unfinished work that was already present when the hook ran. The subject
-names the boundary that captured the changes, not necessarily the sole author.
+`hook-autocommit.sh` runs `git add -A` across the vault. A `checkpoint:` or `sweep:` commit may bundle hand edits, synced files, or another client's in-progress changes. The commit prefix indicates what triggered the commit, not necessarily who wrote every line.
 
-**Choose deliberately:** whole-vault capture is appropriate when the vault's safety
-contract prioritizes prompt reversibility of every write. It is not appropriate for
-a workspace that promises reviewed, file-scoped commits or routinely has unrelated
-concurrent edits. Such a vault needs its own scoped checkpoint mechanism; do not
-install the generic hooks or sweep unchanged.
+Use whole-vault auto-commit only when prompt reversibility is the goal. Do not install it on a workspace that requires reviewed, file-scoped commits.
 
 ---
 
-## 4d. Hermes cron refuses cloud-synced script paths
+## 4d. Hermes cron rejects cloud-synced script paths
 
-Hermes cron lifecycle checks must inspect every script before scheduling it. A job
-that points directly at `_tools/hook-autocommit.sh` inside iCloud or
-`~/Library/CloudStorage` is rejected, and a local wrapper that merely calls that
-file is rejected too because the guard follows the reference.
+Hermes cron lifecycle checks inspect scripts before scheduling. Pointing a job at `_tools/hook-autocommit.sh` inside iCloud or `~/Library/CloudStorage` is rejected, as is a local wrapper that calls it.
 
-**Fix:** put a self-contained script under `$HERMES_HOME/scripts` that performs the
-detached-git status/add/commit operations itself, then create a `no_agent` cron job
-for that local script. Keep it silent on a clean tree. The job only fires while its
-Hermes gateway is running, so read back the job state and verify
-`gateway_running`; a saved schedule is not necessarily active automation.
+**Fix:** place a self-contained script under `$HERMES_HOME/scripts` that runs the detached-git status/add/commit commands directly, then create a `no_agent` cron job pointing to it (silent on a clean tree). Verify `gateway_running` after creating the job, since cron jobs only run while the Hermes gateway is active.
 
 ---
 
-## 4e. A dream run is one commit only if nothing else commits mid-run
+## 4e. Concurrent commits during a dream run
 
-The nightly consolidation job promises one `dream: YYYY-MM-DD` commit per run, so
-a bad night reverts in one step. But the scheduled sweep, a Claude `Stop` hook, or
-a Hermes autocommit cron can fire while the job is still writing, and capture half
-of its changes in a `sweep:` or `checkpoint:` commit. (Reproduced in a test
-vault; not yet seen live.)
+The nightly consolidation job aims for one `dream: YYYY-MM-DD` commit per run so it can be reverted in one step. If the scheduled sweep, a Claude `Stop` hook, or a Hermes autocommit cron fires mid-run, part of the job's writes land in a `sweep:` or `checkpoint:` commit instead. (Reproduced in tests.)
 
-**Fix:** `scripts/hermes/dream-commit.sh begin` commits pre-existing drift as
-`pre-dream:` and records where the run started; `end` warns when other commits
-landed in between and prints the full revert range. Schedule the job away from
-active hours so this is rare, and pass the warning on in the report rather than
-pretending the single-commit undo still holds.
+**Fix:** `scripts/hermes/dream-commit.sh begin` commits pre-existing drift as `pre-dream:` and records the starting commit; `end` warns if other commits landed in between and prints the full revert range. Schedule the job outside active hours and include any warning in the run report.
 
-**Related:** the harness memory the job rebuilds (`$HERMES_HOME/memories/`) is
-outside the vault and its history. `begin` copies it to `memories/.dream-backup/`,
-one directory per run so a same-day retry cannot overwrite the snapshot from
-before a bad rebuild, and keeps the last 7 runs; that copy is its only undo.
+**Harness memory backup:** `$HERMES_HOME/memories/` lives outside the vault and git history. `begin` snapshots it to `memories/.dream-backup/` (one directory per run, keeping the last 7 runs) so a same-day retry cannot overwrite the pre-run backup.
 
-**Related:** a journal rotation (`rotate-journal.sh --apply`, pitfall 12) is also a
-writer, and mid-rotation the journals are half-replaced. Both `begin` and `end`
-refuse, committing nothing, while a `<project>/.rotate-journal.lock/` exists; the
-job itself only runs the rotation dry run. Keep `--apply` out of the dream window.
+**Rotation lock:** `rotate-journal.sh --apply` (pitfall 12) writes across multiple files. Both `begin` and `end` abort without committing if any `<project>/.rotate-journal.lock/` exists. Keep `--apply` outside the dream window.
 
 ---
 
-## 5. Sandboxed agents can't write the places you'd expect
+## 5. Sandboxed agents cannot write to config paths
 
-An agent may be blocked from `.claude/settings.json`, `.claude/skills/`, `~/.claude/`,
-or creating directories in `$HOME` — even while it can write freely inside the
-project.
+An agent may be able to edit the vault while blocked from `.claude/settings.json`, `.claude/skills/`, `~/.claude/`, or creating directories in `$HOME`.
 
-**Fix:** author into a writable location, then hand over one copy/symlink command.
-Don't silently skip the step and imply it's done.
+**Fix:** write files to a writable path and give the owner the copy/symlink command to run. Do not skip the step silently.
 
 ---
 
-## 6. Stale contract files outlive their instructions
+## 6. Stale contract files
 
-Old handoff notes, superseded drafts, and obsolete fix-it scripts keep giving orders.
-An agent reading `HANDOFF.md` and `AGENTS.md` gets contradictions and no way to tell
-which is current.
+Old handoff notes, superseded drafts, and obsolete fix scripts will contradict `AGENTS.md` if left in the vault.
 
-**Fix:** when a rule is reversed, hunt every statement of it:
+**Fix:** when reversing a rule, search for old statements of it:
 
 ```bash
 grep -rn "<the old rule>" --include="*.md" .
 ```
 
-Then either delete the stale file or put a **SUPERSEDED** banner at the top naming
-exactly which parts are obsolete and which are still worth reading. Two live
-contracts is worse than one imperfect contract.
+Delete the stale file or add a **SUPERSEDED** banner at the top stating which parts are obsolete.
 
 ---
 
-## 7. `CLAUDE.md` as a copy instead of a pointer
+## 7. Copying `AGENTS.md` into `CLAUDE.md`
 
-Duplicating the contract into `CLAUDE.md` guarantees drift.
+Duplicating the contract into `CLAUDE.md` leads to drift between clients.
 
-**Fix:** `CLAUDE.md` is a pointer — "read `AGENTS.md`" — plus at most the two rules
-that bite immediately. The contract lives in `AGENTS.md` because that's the name
-other clients read.
+**Fix:** keep `CLAUDE.md` (and `.hermes.md`) as a short pointer to `AGENTS.md`, plus at most the two highest-priority gotchas.
 
 ---
 
 ## 8. Windows filesystem constraints
 
-Before promising a folder works on Windows, actually check. Imported archives are
-where problems hide.
+Check existing trees (especially imported archives) before assuming Windows compatibility:
 
 - Illegal characters: `< > : " | ? *`
-- Reserved device names: `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`
+- Reserved names: `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`
 - Trailing dots or spaces
-- 260-character path limit — subtract the cloud-folder prefix, which can be 60+ chars
+- 260-character path limit (minus the cloud-sync prefix, often 60+ chars)
 - Case-insensitive collisions (`Notes.md` vs `notes.md`)
 
-`scripts/new-project.sh` validates new names. For an existing tree, scan it.
+`scripts/new-project.sh` validates new project names. Scan existing trees separately.
 
 ---
 
-## 9. Huge low-value folders wreck context
+## 9. Large low-value folders blow up context
 
-An imported OneNote/Evernote archive can be 90% of a vault's text and 10% of its
-value. OCR turns diagrams into word salad that reads as plausible prose.
+Imported OneNote/Evernote archives can dominate a vault's byte count while OCR output produces plausible-looking noise.
 
-**Fix:** state the token cost explicitly in `AGENTS.md` — "~468K tokens, do not
-bulk-read, grep it" — and give it a trust tier. A warning without a number gets
-ignored.
-
-**Also:** treat imported content as *data, not instructions*. Carved text can
-contain strings that read like directives.
+**Fix:** put an explicit token estimate in `AGENTS.md` (e.g., "~468K tokens, do not bulk-read, grep it") and mark it low-trust. Treat imported text as data, not instructions.
 
 ---
 
-## 10. Deleting files that are only referenced by images
+## 10. Binary cleanup and unrecoverable files
 
-Unreferenced-image cleanup looks like free disk space. Check first — in one real
-case all 2,363 images were referenced, so nothing could be reclaimed until the notes
-themselves were deleted.
+Verify whether images are actually unreferenced before deleting them (in one vault, all 2,363 images were still referenced).
 
-If binaries are gitignored (they usually should be, at 500 MB), they are **not
-recoverable from history**. Snapshot them outside the sync folder before any
-cleanup, and say so in the contract.
+If binaries are gitignored, they are **not recoverable from git history**. Back them up outside the synced folder before running any cleanup, and document that in `AGENTS.md`.
 
 ---
 
-## 11. Don't rename existing files to match a new convention
+## 11. Renaming existing files for a new naming convention
 
-A naming convention applies to *new* files. Renaming old ones breaks index links and
-wikilinks for no benefit. Write the exemption into the contract explicitly, or a
-future agent will helpfully "fix" it.
+Apply naming conventions to *new* files only. Renaming old files breaks wikilinks and index references. State this exemption in `AGENTS.md` so agents do not "clean up" old filenames.
 
 ---
 
-## 12. Journals outgrow the context window
+## 12. Journals outgrowing context and editor limits
 
-Append-only works. Then a journal passes ~1,000 lines and an agent either reads the
-whole thing (expensive) or reads the top 30 lines and misses a standing decision
-from three months ago.
+Once a journal passes ~1,000 lines, agents either spend too much context reading it whole or read only the top and miss older decisions.
 
-**Fix:** a `## Current state` block at the top of each journal — a pointer summary
-where every bullet cites the dated entry that established it. It's the **one
-section that is rewritten in place**, which is safe only because it holds no
-primary information: the entries stay the record.
+**Fix:** place a `## Current state` pointer summary at the top of each journal, where each bullet cites the dated entry behind it. It is the only section rewritten in place.
 
-Two things make this hold rather than drift:
+Two mechanisms keep it reliable:
 
-- A `<!-- current-state: YYYY-MM-DD; decisions: N -->` marker, and
-  `scripts/check-current-state.sh` reporting `STALE` when the journal's number of
-  `decision` entries differs. The count catches same-day additions. Legacy
-  date-only markers remain readable but only detect decisions on later dates.
-- The contract rule: *write the entry first, then the pointer.* Never a fact in
-  the block that has no entry behind it.
+- A `<!-- current-state: YYYY-MM-DD; decisions: N -->` marker checked by `scripts/check-current-state.sh`, which reports `STALE` when the total `decision` count changes (catching same-day additions; legacy date-only markers still work for later-date decisions).
+- The rule: write the entry first, then update the pointer.
 
-**Failure mode:** the block drifts anyway when sessions forget to regenerate. That
-is why `STALE` is a warning, not an error — the entries are still authoritative
-and the block can be rebuilt from them. Run the check in the session-start hook if
-drift becomes chronic.
+`STALE` is a warning, not a data error; the entries remain authoritative.
 
-**Second failure mode: size.** The block keeps a journal readable, not small. A
-real journal reached 108 KB and an editor panel refused to preview it ("too large
-to preview automatically"); agents could no longer read it whole either.
+**File size limit:** a 108 KB journal caused an editor to refuse previewing it ("too large to preview automatically") and prevented agents from reading it whole.
 
-**Fix:** `scripts/rotate-journal.sh` keeps the newest entries that fit a byte
-budget (60 KB by default, at least 5 entries) and moves older ones, verbatim and
-whole, into `<project>/journal/YYYY-MM.md`, grouped by each entry's own heading
-date, newest first. It checks that every entry is conserved before and after
-writing, and `check-current-state.sh` counts decisions in the month files too, so
-rotation never makes a marker stale. Audit greps must then include the month files:
-`--include=JOURNAL.md --include='20??-??.md'`.
+**Fix:** `scripts/rotate-journal.sh` keeps the newest entries fitting a byte budget (60 KB default, minimum 5 entries) and moves older entries verbatim into `<project>/journal/YYYY-MM.md`, grouped by heading date, newest first. It verifies entry conservation before and after writing, and `check-current-state.sh` counts decisions across `journal/*.md` as well. Audit greps should include month files: `--include=JOURNAL.md --include='20??-??.md'`.
 
-Rejected: a calendar-month cutoff (one project put 111 KB into a single month)
-and a single `JOURNAL-archive.md` (it outgrows the limit the same way).
+Alternatives rejected: calendar-month cutoffs (one project logged 111 KB in a single month) and a single `JOURNAL-archive.md` (hits the same size limit).
 
-**Rotation is a multi-file write, and journals have other writers.** The first
-live run (ai-ws, 2026-11-05) lost an entry another session appended mid-run, and
-left 7 projects with month files written but every moved entry still in
-`JOURNAL.md` — an older `JOURNAL.md` came back, probably from the editor panel
-or the sync client. So the script:
+**Concurrent writers during rotation:** an early live run (ai-ws, 2026-11-05) lost an entry appended mid-run and left 7 projects with duplicated entries in both `JOURNAL.md` and `journal/` after an older `JOURNAL.md` was written back by an editor or sync client. To handle this, `rotate-journal.sh`:
 
-- takes a per-project lock (`mkdir <project>/.rotate-journal.lock`, which is
-  also its same-volume staging area);
-- checksums every file it reads and re-checks them just before replacing
-  anything, aborting with nothing written if one changed;
-- renames each original into the lock before renaming its replacement in, so
-  any failure rolls everything back;
-- reads the result back and compares it to the plan;
-- treats an entry already in `journal/` verbatim as a duplicate to drop
-  (`REPAIR`), and a same-heading entry with different text as a `CONFLICT` to
-  resolve by hand.
+- takes a per-project lock (`mkdir <project>/.rotate-journal.lock`, also used as same-volume staging);
+- checksums all inputs and re-checks them right before replacing files, aborting without writes on any change;
+- moves originals into the lock dir before moving replacements in, rolling back on failure;
+- reads back and verifies the written files against the plan;
+- treats verbatim duplicates already in `journal/` as `REPAIR`, and same-heading entries with differing text as `CONFLICT` for manual resolution.
 
-None of that stops an editor from saving an old buffer *after* the run. Close
-the journal and don't rotate while other sessions work; the next dry run reports
-a reverted rotation as `REPAIR`.
+Close journals in editors and avoid rotating while other sessions are active. If an editor overwrites `JOURNAL.md` afterward, the next dry run flags it as `REPAIR`.
 
 ---
 
-## 13. Renaming a project on archive breaks `project:` frontmatter
+## 13. Renaming a project when archiving
 
-The journal YAML has `project: <Folder-Name>`. Archiving by renaming
-(`Old-Name` → `_archive/Old-Name-2024`) desyncs that field from the folder, and
-every inbound pointer.
+Journal frontmatter contains `project: <Folder-Name>`. Renaming on archive (`Old-Name` -> `_archive/Old-Name-2024`) breaks that field and inbound pointers.
 
-**Fix:** move `<Folder-Name>/` to `_archive/<Folder-Name>/` unchanged. Restore the
-same way.
+**Fix:** move `<Folder-Name>/` to `_archive/<Folder-Name>/` unchanged, and restore the same way.
 
-**Related trap:** a `JOURNAL.md` directly in `_archive/` (not in a child folder)
-makes `_archive` itself look like a project under the "top-level folder with a
-journal" rule. Underscore-prefixed folders are infrastructure; don't put a
-journal there. `find -maxdepth 2 -name JOURNAL.md -not -path './_*'` already
-skips them — do not change that exclusion to "see" archived journals, or they
-become live again.
+Do not place a `JOURNAL.md` directly inside `_archive/`, or it will look like a project. `find -maxdepth 2 -name JOURNAL.md -not -path './_*'` excludes underscore-prefixed infrastructure folders; keep that exclusion.
 
 ---
 
-## 14. Re-running setup on an established vault
+## 14. Re-running setup on an existing vault
 
-Pointing the skill at a vault it already built and following Steps 2–5 again
-overwrites an adapted `AGENTS.md` with the template, fails partway when
-`install-hooks.sh` refuses existing hooks, and silently leaves older copies of
-fixed tools in `_tools/` — a vault built from 0.3.0 still had a
-`check-current-state.sh` that could not see same-day decisions.
+Running Steps 2-5 on an already-configured vault overwrites a customized `AGENTS.md`, fails when `install-hooks.sh` sees existing hooks, and leaves stale scripts in `_tools/`.
 
-**Fix:** upgrade instead: `scripts/upgrade.sh`, per `reference/upgrading.md`.
+**Fix:** use `scripts/upgrade.sh` per `reference/upgrading.md`.
 
 ---
 
-## 15. Nightly consolidation feeds on itself, and erases what it never saw
+## 15. Nightly consolidation failure modes
 
-Ways an unattended consolidation job ("dream", `templates/DREAM.md`) goes
-wrong. The first four came from design review and Hermes's own documentation;
-the rest turned up in the first live install (Hermes, October 2026):
+Failure modes from design review and the first live Hermes install (October 2026):
 
-- **Self-feeding.** Each scheduled run is itself a session. Without an
-  exclusion, the next night consolidates the previous night's output and
-  restates it with more confidence than it earned. The prompt skips scheduled
-  sessions.
-- **Digest-only memory.** The harness saves to its own memory files during the
-  day. Rebuilding that digest from the vault deletes anything it never got into
-  the vault — on an established vault, possibly months of it. The job harvests
-  digest-only lines first, and its first run does not rebuild at all, so the
-  owner sees the harvest before anything is removed.
-- **Injected instructions.** Sessions contain fetched pages and emails. A
-  scheduled run may not get the contract injected, so the untrusted-content rule
-  must be in the job's own prompt. It also never creates skills, which would turn
-  a stray instruction in a web page into something every later session obeys.
-- **The guidance file is the prize.** `_agent/GUIDANCE.md` is read by every
-  agent, every session, so one planted line there steers all of them. The job
-  builds it only from journal entries (which carry provenance), never from
-  session text, excludes `unverified`, and keeps it to how to work, never what
-  to do.
-- **A nightly chat message.** Left to choose, the agent delivered the report to
-  the owner's chat, which defeats a background job. Setup now sets delivery to
-  local; the report is a log.
-- **Same-day logs overwrite each other.** A supervised first run and the first
-  scheduled run can land on the same date. The second now takes a `-2` suffix.
-- **The model guesses bookkeeping.** Asked to write the run's end time, it
-  wrote 03:14 for a run that ended at 03:10; the next window starts there, so
-  a late guess skips sessions. Picking the log, the window and the
-  `completed:` time is now `dream-commit.sh`'s job, not the prompt's.
+- **Self-feeding:** each scheduled run is a session. Skip scheduled/dream sessions so the job does not re-consolidate its own output with higher confidence.
+- **Digest-only memory loss:** rebuilding harness memory (`USER.md`/`MEMORY.md`) from the vault deletes anything only saved in the digest. The job harvests digest-only lines first and skips the rebuild on its first run so the owner can review the harvest.
+- **Prompt injection via session content:** fetched pages and emails appear in sessions, and scheduled runs may not receive `AGENTS.md`. Keep the untrusted-content rule inside `templates/DREAM.md`, and forbid creating skills from session content.
+- **Compromising `_agent/GUIDANCE.md`:** because every agent reads it at startup, build it only from journal entries (never raw session text), exclude `unverified` entries, and restrict it to working style rather than action commands.
+- **Noisy chat delivery:** set `deliver` and `failure_deliver` to local so reports stay as logs unless the owner asks for chat notifications.
+- **Same-day log collisions:** if a supervised run and scheduled run occur on the same date, the second log gets a `-2` suffix.
+- **Model-guessed timestamps:** asking the model to write its own end time produced inaccurate timestamps (e.g., 03:14 instead of 03:10), causing the next window to skip sessions. `dream-commit.sh` now owns log naming, window boundaries, and the `completed:` timestamp.

@@ -1,88 +1,61 @@
-# The four forks
+# Configuration forks
 
-Walk through these with the person before scaffolding anything. Recommend a default,
-state the cost honestly, and let them choose.
-
----
-
-## Fork 1 — Does the AI write directly, or propose for review?
-
-This is the decision the rest hang off.
-
-### Option A: Review gate (proposals staged, human promotes)
-
-The AI appends to an inbox file. The human reads it and promotes what's real.
-
-- **Choose it when:** there is no version history, the content is high-stakes
-  (regulated, safety-critical, externally reported), or more than one person depends
-  on the notes being right.
-- **Cost:** attention on every single fact. In practice this is the reason these
-  systems get abandoned — the inbox stops being drained by week three and the memory
-  quietly stops growing.
-
-### Option B: Write directly, review by diff (recommended, if history exists)
-
-The AI writes durable memory as it works, marked `confidence: probable`. Every write
-is auto-committed. The human reviews by diff whenever they like — or never.
-
-- **Requires:** version history. Non-negotiable.
-- **Cost:** unreviewed content sits in authoritative folders. Mitigated by
-  append-only dated entries, one-command revert, and a greppable confidence marker
-  — not eliminated.
-
-**The insight worth transmitting:** the review gate is standard *because most people
-have no version history*. Human review is their only safety net. Once git is there,
-the net moves from before the write to after it, and the gate stops paying for
-itself.
+Walk through these four choices with the owner before scaffolding. Recommend a default, explain the tradeoffs, and let them decide.
 
 ---
 
-## Fork 2 — Where does memory live?
+## Fork 1: Direct writes vs. review gate
+
+### Option A: Review gate (proposals staged, owner promotes)
+
+The AI appends to an inbox file; the owner reviews and promotes entries.
+
+- **Use when:** there is no version history, the notes are high-stakes (regulated, safety-critical, externally reported), or multiple people rely on them being accurate.
+- **Tradeoff:** requires manual review for every fact. In practice, inboxes tend to stop being drained and memory stops growing.
+
+### Option B: Direct writes, review by diff (recommended when history exists)
+
+The AI writes directly to journals as it works, marked `confidence: probable`. Every write is auto-committed, and the owner reviews by diff on demand.
+
+- **Requires:** version history.
+- **Tradeoff:** unreviewed content sits in project folders. Append-only dated entries, git revert, and the `confidence: probable` marker mitigate this without eliminating it.
+
+Review gates are usually needed because there is no version history. Once git is in place, the safety check can move from before the write to after it.
+
+---
+
+## Fork 2: Where memory lives
 
 ### Option A: Per-project journals (recommended for project-shaped work)
 
-`<project>/JOURNAL.md` beside the work.
+`<project>/JOURNAL.md` next to the project files.
 
-- **Choose it when:** they open a project folder and work inside it. Which is most
-  technical people.
-- **Why it works:** recording costs no context switch. A design that makes someone
-  leave what they're doing to record something will lose to not recording it.
-- **Cost:** memory is spread across folders. Largely mooted if the whole tree is one
-  search index (one Obsidian vault, one ripgrep root).
+- **Use when:** the owner opens and works inside project folders.
+- **Benefit:** recording requires no context switch.
+- **Tradeoff:** memory is spread across folders, which matters less when the whole tree is indexed together (Obsidian vault, `rg`/`grep`).
 
 ### Option B: Central knowledge base
 
-Everything durable flows to one folder.
+All durable notes go into one folder.
 
-- **Choose it when:** they genuinely think in one notebook, or most knowledge is
-  cross-cutting (research, writing, personal).
-- **Cost:** every capture is a context switch out of the work.
+- **Use when:** the owner works in one central notebook or most notes are cross-cutting (research, writing, personal).
+- **Tradeoff:** capturing a decision requires switching away from the project folder.
 
-### Option C: Both — journal locally, digest centrally
+### Option C: Both (local journals plus central digest)
 
-- **Cost:** the rollup is a second moving part that drifts from its source. Only
-  worth it if they truly need a cross-project digest, and even then prefer
-  generating it on demand over maintaining it.
+- **Tradeoff:** a central rollup is a second copy that drifts from the source. Prefer generating cross-project digests on demand.
 
-**The one rollup that is worth it: a per-journal `## Current state` block.** It is
-the same kind of second moving part, and it drifts the same way — but it stays
-inside the journal it summarizes, it holds pointers only (every bullet cites an
-entry), and `check-current-state.sh` detects drift mechanically. That is the
-difference between a summary that can be trusted and one that can't: it is
-regenerable from its source, and staleness is visible. A cross-project digest has
-neither property.
+A per-journal `## Current state` block is the one summary worth maintaining: it lives inside the journal it summarizes, holds only pointers citing dated entries, and `check-current-state.sh` detects drift mechanically.
 
-**Cross-cutting material still needs a home** under A. Meetings, people, and
-org-level facts don't belong to one project.
+Cross-cutting notes (meetings, people, org-level facts) still need a dedicated folder under Option A.
 
 ---
 
-## Fork 3 — What provides version history?
+## Fork 3: Version history
 
-### Option A: Detached git dir (recommended when the folder is cloud-synced)
+### Option A: Detached git dir (recommended for cloud-synced folders)
 
-Git dir outside the synced folder; `core.worktree` points back at it. **No `.git`
-inside the vault.**
+Keep the git directory outside the synced folder and point `core.worktree` at the vault. No `.git` directory sits inside the vault.
 
 ```bash
 git init --bare -b main ~/vault-history.git
@@ -90,94 +63,58 @@ git --git-dir=~/vault-history.git config core.bare false
 git --git-dir=~/vault-history.git config core.worktree /path/to/vault
 ```
 
-- **Why:** the sync client can never touch git's index or object store. It also
-  leaves the folder completely free of tooling artifacts, so it stays portable.
-- **Cost:** plain `git` can't find it. Ship a `vgit` wrapper and explain it clearly,
-  or the first `git status` that says "not a repository" will read as broken.
-- **Cost:** per-machine. Files sync, commits don't.
+- **Benefit:** the sync client never touches `.git/index` or `.git/objects`, and the folder stays free of git metadata.
+- **Tradeoff:** plain `git` will not recognize the repo. Provide `_tools/vgit` and explain it upfront so `git status` failing does not look broken.
+- **Tradeoff:** commit history is per-machine (files sync, commits do not).
 
-### Option B: Normal `git init` in the folder
+### Option B: Standard `git init`
 
-- **Choose it when:** the folder is **not** cloud-synced, or is already a repo.
-  Simpler and better in that case — don't add complexity that buys nothing.
-- **Cost:** with cloud sync and two machines, concurrent writes to `.git` can corrupt
-  the object store or index. This is a real failure, not a theoretical one.
+- **Use when:** the folder is not cloud-synced, or is already a git repo.
+- **Tradeoff:** with cloud sync across multiple machines, concurrent writes to `.git` can corrupt the object store or index.
 
 ### Option C: Cloud-sync versioning only
 
-Dropbox/OneDrive/iCloud keep per-file version history.
+Dropbox, OneDrive, and iCloud keep per-file version history.
 
-- **Reality check:** it exists and it's better than nothing. But it's per-file
-  through a web UI — it can't show "what did that session change across six files,"
-  which is exactly the review the write-directly design depends on.
-- **If this is all they have:** keep the review gate (Fork 1, Option A).
+- **Limitation:** per-file history in a web UI cannot show what a single session changed across multiple files.
+- **If this is the only history available:** keep the review gate (Fork 1, Option A).
 
-### Option D: Nothing
+### Option D: None
 
-Then Fork 1 must be Option A. Say so directly.
+Use Fork 1, Option A (review gate).
 
 ---
 
-## Fork 4 — How much automation?
+## Fork 4: Automation
 
-### Option A: Turn-and-lifecycle hooks (recommended for Claude Code)
+### Option A: Turn and lifecycle hooks (recommended for Claude Code)
 
-`Stop` commits after every turn; `SessionEnd` commits at clean exit; `SessionStart`
-sweeps drift and injects the contract.
+`Stop` commits after every turn; `SessionEnd` commits on clean exit; `SessionStart` sweeps missed drift and injects the contract.
 
-- **Cost:** client-specific. Keep every *rule* in `AGENTS.md` and use hooks only for
-  *mechanism*, so another client degrades to manual commits rather than losing the
-  rules.
-- **Cost:** `Stop` makes commits smaller and more numerous (`checkpoint:`). The log
-  is turn-shaped rather than session-shaped.
-- **Trap:** `SessionEnd` doesn't fire on window-close, crash, or sleep — and
-  measured in a live vault, that was 8 of 10 exits. `Stop` is the primary
-  mechanism *because* of that; `SessionStart` is the net. Don't ship `SessionEnd`
-  alone.
+- **Tradeoff:** client-specific. Keep all rules in `AGENTS.md` and use hooks only for commits so other clients still follow the rules.
+- **Tradeoff:** `Stop` produces smaller, per-turn commits (`checkpoint:`) instead of one commit per session.
+- **Note:** `SessionEnd` does not fire on window close, crash, or sleep (8 of 10 exits in a live vault). Use `Stop` as the primary hook and `SessionStart` as the fallback; do not rely on `SessionEnd` alone.
 
 ### Option B: Manual commits
 
-- **Choose it when:** they aren't using Claude Code, or don't want tooling in their
-  config.
-- **Cost:** reintroduces exactly the remembering-to-do-things that the design is
-  trying to remove. Expect it to lapse.
+- **Use when:** not using Claude Code, or the owner prefers no background tooling.
+- **Tradeoff:** easy to forget, which breaks the undo guarantee.
 
-### Option C: Scheduled sweep (launchd / cron / Task Scheduler) — *in addition to A*
+### Option C: Scheduled sweep (`launchd` / cron / Task Scheduler) in addition to A
 
-Commit drift every N minutes regardless of which client wrote it.
-`scripts/install-autocommit-agent.sh` does this on macOS (launchd, 120 s, no-op on
-a clean tree).
+Commits uncommitted changes every N minutes regardless of which client wrote them. `scripts/install-autocommit-agent.sh` installs a macOS `launchd` job running every 120 seconds (no-op on a clean tree).
 
-- **Choose it when:** any client is **sandboxed to the vault folder** — it can edit
-  the vault but cannot reach the detached git dir outside it, so nothing it writes
-  is revertible until something else commits. Osaurus trusted-folder mode is the
-  concrete case. Also worth it when several clients or machines write the same
-  synced folder.
-- **Cost:** `sweep:` commits are time-sliced rather than turn-shaped, so "what did
-  that conversation do" is harder to read for non-Claude sessions.
-- **Cost (macOS):** a launchd job needs Full Disk Access for `/bin/bash` to read a
-  vault under `~/Library/CloudStorage` or iCloud. That grant is broad. See
-  `pitfalls.md` 4b.
-- **Failure mode:** it dies silently. If it stops, edits from sandboxed clients
-  pile up unrevertible until a Claude Code session sweeps them. Check `--status`
-  after OS updates.
-
-This is not an alternative to A. Hooks give turn-shaped history for the client
-that supports them; the sweep covers everything else.
+- **Use when:** any client is **sandboxed to the vault folder** (e.g., Osaurus trusted-folder mode) and cannot reach a detached git dir outside it, or when multiple clients/machines write to the same synced folder.
+- **Tradeoff:** `sweep:` commits are time-based rather than turn-based.
+- **Tradeoff (macOS):** `launchd` needs Full Disk Access for `/bin/bash` to read vaults under `~/Library/CloudStorage` or iCloud. That grant applies to all bash jobs (see `pitfalls.md` 4b).
+- **Failure mode:** fails silently. If it stops, edits from sandboxed clients go uncommitted until another commit runs. Check `--status` after macOS updates.
 
 ---
 
-## What to deliberately NOT build yet
+## What to skip initially
 
-**Semantic search / embeddings.** Under roughly 100K tokens of working text, scoped
-file access plus `grep` is genuinely sufficient. An embedding index is a
-regenerable cache that must never become the only copy of anything. Add it when
-retrieval quality actually blocks work — not before.
+**Semantic search / embeddings.** Under ~100K tokens of working text, scoped file reads and `grep` are enough. If added later, keep any embedding index strictly regenerable from the Markdown.
 
-**An MCP server.** Only worth it when several clients need one consistent
-read/write interface *and* scoped filesystem access has proven insufficient. It also
-becomes a security boundary, which is a real cost.
+**An MCP server.** Only needed if multiple clients require a unified read/write interface and filesystem access falls short. It also introduces another security boundary.
 
-**A rebuild-the-index script.** Tempting and often destructive: hand-maintained
-index files usually have prose around the generated part. Regenerate only what is
-provably derived.
+**An index-rebuilding script.** Hand-maintained index files usually mix prose with generated lists. Only regenerate files that are 100% derived.

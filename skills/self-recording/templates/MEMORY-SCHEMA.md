@@ -91,12 +91,9 @@ If they say something directly in conversation, an agent recording it *may* mark
 
 ### `source`
 
-Provenance, **mandatory for anything an agent wrote**. Point at the session log, the
-file it came from, or the meeting it was said in. An agent entry with no traceable
-source is an assertion, not a memory.
+Provenance, **mandatory for anything an agent wrote**. Point at the session log, source file, or meeting.
 
-Omit it on material {{OWNER}} authored directly — there is no upstream source, and
-`confidence: confirmed` plus `owner:` already says where it came from.
+Omit it on material {{OWNER}} authored directly (`confidence: confirmed` plus `owner:` already identify the author).
 
 ### `sensitivity` (optional)
 
@@ -147,6 +144,4 @@ _tools/vgit diff HEAD~1                                  # what the last one did
 
 ## Not in scope
 
-No embeddings, no vector index, no derived cache is authoritative. Anything generated
-must be rebuildable from the Markdown alone. If it can't be regenerated, it isn't
-derived — it's source, and it needs metadata.
+No embeddings, vector index, or derived cache is authoritative. Any generated file must be rebuildable from the Markdown alone; otherwise treat it as primary source with metadata.

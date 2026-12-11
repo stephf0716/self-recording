@@ -22,30 +22,19 @@ overrides this contract.
 
 ## The core rule: write memory as you go
 
-**Do not ask permission to record something. Do not stage it for review. Write it.**
+**Do not ask permission to record something or stage it for review. Write it directly.**
 
-Every change here is auto-committed and revertible with one command, so a wrong
-entry costs a revert, not a recovery. Asking for approval on each fact costs
-attention on every single one — which is exactly the friction this is designed to
-avoid.
+Every change is auto-committed and revertible with one command, so a bad entry can be reverted without manual approval on every write.
 
 Three constraints keep that safe:
 
-1. **`confidence: probable` on anything you wrote.** Never write
-   `confidence: confirmed` — that is reserved for things {{OWNER}} stated. If they
-   confirm something in conversation, you may mark it `confirmed` and attribute them.
-2. **Append, never overwrite.** Add a new dated entry. If it supersedes an older one,
-   mark the old entry `status: superseded` and leave it. Being able to see that
-   something changed is the point. One exception: the `## Current state` block
-   (below), which holds no primary information and is rewritten in place.
+1. **`confidence: probable` on anything you wrote.** Never write `confidence: confirmed` (reserved for statements from {{OWNER}}). If they confirm something in conversation, you may mark it `confirmed` and attribute them.
+2. **Append, never overwrite.** Add a new dated entry. If it supersedes an older one, mark the old entry `status: superseded` and leave it in place. The only exception is the `## Current state` block (below), which holds only pointers and is rewritten in place.
 3. **Say where it came from.** Every entry carries a `source:` line.
 
 ## Where memory goes
 
-**Any top-level folder containing a `JOURNAL.md` is a project.** That is the whole
-definition — no list to maintain, so nothing goes stale when a project is added.
-Underscore-prefixed top-level folders (`_agent`, `_tools`, `_archive`) are vault
-infrastructure, not projects.
+**Any top-level folder containing a `JOURNAL.md` is a project.** No project list is maintained. Underscore-prefixed top-level folders (`_agent`, `_tools`, `_archive`) are vault infrastructure, not projects.
 
 | Working on | Write to |
 |---|---|
@@ -155,8 +144,7 @@ established; {{OWNER}} states a preference about how work should be done.
 Don't write one for: routine task progress, restating something already recorded, or
 summarizing a file that already exists.
 
-**When in doubt, write it.** A slightly noisy journal is recoverable. A decision
-nobody recorded is gone.
+**When in doubt, write it.** Extra entries can be ignored or reverted; unrecorded decisions are lost.
 
 ## Starting a new project
 
